@@ -1,0 +1,28 @@
+name: InkReader
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  groupSortPosition: none
+settings:
+  base:
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    DEVELOPMENT_TEAM: ""
+targets:
+  InkReader:
+    type: application
+    platform: iOS
+    sources:
+      - path: InkReader
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.moyue.inkreader
+        INFOPLIST_FILE: InkReader/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        GENERATE_INFOPLIST_FILE: NO
