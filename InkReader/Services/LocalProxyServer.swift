@@ -68,12 +68,19 @@ final class LocalProxyServer: @unchecked Sendable {
 
     // MARK: - 连接
 
-    final class ConnectionHandler {
+    final class ConnectionHandler: Hashable {
+        static func == (lhs: ConnectionHandler, rhs: ConnectionHandler) -> Bool {
+            lhs === rhs
+        }
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(ObjectIdentifier(self))
+        }
+
         private let connection: NWConnection
         private unowned let server: LocalProxyServer
         private var buffer = Data()
         private var finished = false
-        private var streamed = false
+        private var dispatched = false
         var onFinish: (() -> Void)?
 
         init(conn: NWConnection, server: LocalProxyServer) {
@@ -107,43 +114,41 @@ final class LocalProxyServer: @unchecked Sendable {
                     self.consumeRequests()
                 }
                 if isComplete { self.finish() }
-                else if !self.streamed { self.read() }
+                else if !self.dispatched { self.read() }
             }
         }
 
-        /// 循环处理 buffer 里的完整请求（支持 keep-alive 多请求）
+        /// 处理一个完整请求（每连接单请求，响应后关闭，避免异步响应乱序）
         private func consumeRequests() {
-            while !finished {
-                guard let sep = buffer.range(of: Data("\r\n\r\n".utf8)) else { return }
-                let headerData = buffer[buffer.startIndex..<sep.upperBound]
-                guard let headerText = String(data: headerData, encoding: .utf8) else { finish(); return }
-                let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
-                guard let requestLine = lines.first else { finish(); return }
-                let parts = requestLine.split(separator: " ")
-                guard parts.count >= 2 else { finish(); return }
-                let method = String(parts[0])
-                let target = String(parts[1])
+            guard !dispatched else { return }
+            guard let sep = buffer.range(of: Data("\r\n\r\n".utf8)) else { return }
+            let headerData = buffer[buffer.startIndex..<sep.upperBound]
+            guard let headerText = String(data: headerData, encoding: .utf8) else { finish(); return }
+            let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
+            guard let requestLine = lines.first else { finish(); return }
+            let parts = requestLine.split(separator: " ")
+            guard parts.count >= 2 else { finish(); return }
+            let method = String(parts[0])
+            let target = String(parts[1])
 
-                var headers: [String: String] = [:]
-                for line in lines.dropFirst() {
-                    guard let colon = line.firstIndex(of: ":") else { continue }
-                    let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
-                    let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-                    headers[k] = v
-                }
-
-                let bodyStart = sep.upperBound
-                let contentLength = Int(headers["content-length"] ?? "") ?? 0
-                let needed = bodyStart + contentLength
-                guard buffer.count >= needed else { return }
-                let body = contentLength > 0 ? Data(buffer[bodyStart..<needed]) : Data()
-                buffer = Data(buffer[needed...])
-
-                let accept = headers["accept"] ?? ""
-                let isSSE = accept.contains("text/event-stream")
-                handle(method: method, target: target, headers: headers, body: body, isSSE: isSSE)
-                if streamed { return }  // SSE 接管连接
+            var headers: [String: String] = [:]
+            for line in lines.dropFirst() {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+                let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                headers[k] = v
             }
+
+            let bodyStart = sep.upperBound
+            let contentLength = Int(headers["content-length"] ?? "") ?? 0
+            let needed = bodyStart + contentLength
+            guard buffer.count >= needed else { return }
+            let body = contentLength > 0 ? Data(buffer[bodyStart..<needed]) : Data()
+            dispatched = true
+
+            let accept = headers["accept"] ?? ""
+            let isSSE = accept.contains("text/event-stream")
+            handle(method: method, target: target, headers: headers, body: body, isSSE: isSSE)
         }
 
         private func handle(method: String, target: String, headers: [String: String], body: Data, isSSE: Bool) {
@@ -170,14 +175,15 @@ final class LocalProxyServer: @unchecked Sendable {
             data.append(Data("Content-Type: \(resp.contentType)\r\n".utf8))
             data.append(Data("Content-Length: \(resp.body.count)\r\n".utf8))
             data.append(Data("Cache-Control: no-store\r\n".utf8))
-            data.append(Data("Connection: keep-alive\r\n\r\n".utf8))
+            data.append(Data("Connection: close\r\n\r\n".utf8))
             data.append(resp.body)
-            connection.send(data, completion: .contentProcessed { _ in })
+            connection.send(content: data, completion: .contentProcessed { [weak self] _ in
+                self?.finish()
+            })
         }
 
         /// SSE 真流式转发：URLSession 的 bytes 逐块写回
         private func streamSSE(target: String, headers: [String: String]) {
-            streamed = true
             let base = server.baseURLString
             guard !base.isEmpty, let url = URL(string: base + target) else {
                 endStream(); return
@@ -193,7 +199,7 @@ final class LocalProxyServer: @unchecked Sendable {
             head.append(Data("Cache-Control: no-cache\r\n".utf8))
             head.append(Data("Transfer-Encoding: chunked\r\n".utf8))
             head.append(Data("Connection: keep-alive\r\n\r\n".utf8))
-            connection.send(head, completion: .contentProcessed { [weak self] _ in
+            connection.send(content: head, completion: .contentProcessed { [weak self] _ in
                 self?.pumpSSE(request: req)
             })
         }
@@ -209,21 +215,21 @@ final class LocalProxyServer: @unchecked Sendable {
                         var out = Data(String(format: "%x\r\n", chunk.count).utf8)
                         out.append(chunk)
                         out.append(Data("\r\n".utf8))
-                        self.connection.send(out, completion: .contentProcessed { _ in })
+                        self.connection.send(content: out, completion: .contentProcessed { _ in })
                     }
                 } catch {
                     // 出错也发一个符合 SSE 格式的错误事件，让网页 EventSource 收到并关闭
                     let payload = Data("data: {\"error\":\"offline\"}\n\n".utf8)
                     var out = Data(String(format: "%x\r\n", payload.count).utf8)
                     out.append(payload); out.append(Data("\r\n".utf8))
-                    self.connection.send(out, completion: .contentProcessed { _ in })
+                    self.connection.send(content: out, completion: .contentProcessed { _ in })
                 }
                 self.endStream()
             }
         }
 
         private func endStream() {
-            connection.send(Data("0\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
+            connection.send(content: Data("0\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
                 self?.finish()
             })
         }
