@@ -1,0 +1,324 @@
+import Foundation
+import Network
+
+/// 本地 HTTP 代理（监听 127.0.0.1 随机端口）
+/// - 静态资源从 App bundle 提供：不依赖 Service Worker，永不白屏
+/// - /api/ 请求转发到用户配置的远程服务器
+/// - 只读 GET（书架/详情/目录/正文/封面）成功时写入沙盒缓存，离线时回读
+///
+/// WKWebView 访问 http://127.0.0.1:<port>/，网页内所有同域相对路径原样可用。
+/// localhost 属安全上下文，localStorage 正常工作。
+final class LocalProxyServer: @unchecked Sendable {
+    static let shared = LocalProxyServer()
+
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "com.moyue.inkreader.proxy", qos: .userInitiated)
+    private var handlers = Set<ConnectionHandler>()
+    private let cacheDir: URL
+
+    private(set) var port: UInt16 = 0
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        cacheDir = support.appendingPathComponent("OfflineCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+    }
+
+    func start() {
+        guard listener == nil else { return }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        guard let l = try? NWListener(using: params) else { return }
+        l.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            switch state {
+            case .ready:
+                if let p = l.port { self.port = p.rawValue }
+            case .failed, .cancelled:
+                self.listener = nil
+            default:
+                break
+            }
+        }
+        l.newConnectionHandler = { [weak self] conn in
+            guard let self = self else { return }
+            let h = ConnectionHandler(conn: conn, server: self)
+            self.handlers.insert(h)
+            h.onFinish = { [weak self] in self?.handlers.remove(h) }
+            h.start()
+        }
+        l.start(queue: queue)
+        listener = l
+    }
+
+    var baseURLString: String { Config.shared.normalizedBase }
+
+    func cachedResponse(for key: String) -> Data? {
+        try? Data(contentsOf: cacheFile(for: key))
+    }
+
+    func storeCache(_ data: Data, for key: String) {
+        try? data.write(to: cacheFile(for: key), options: .atomic)
+    }
+
+    private func cacheFile(for key: String) -> URL {
+        let name = key.utf8.map { String(format: "%02x", $0) }.joined()
+        return cacheDir.appendingPathComponent(name)
+    }
+
+    // MARK: - 连接
+
+    final class ConnectionHandler {
+        private let connection: NWConnection
+        private unowned let server: LocalProxyServer
+        private var buffer = Data()
+        private var finished = false
+        private var streamed = false
+        var onFinish: (() -> Void)?
+
+        init(conn: NWConnection, server: LocalProxyServer) {
+            self.connection = conn
+            self.server = server
+        }
+
+        func start() {
+            connection.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready: self?.read()
+                case .failed, .cancelled: self?.finish()
+                default: break
+                }
+            }
+            connection.start(queue: server.queue)
+        }
+
+        private func finish() {
+            guard !finished else { return }
+            finished = true
+            connection.cancel()
+            onFinish?()
+        }
+
+        private func read() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+                guard let self = self, !self.finished else { return }
+                if let d = data, !d.isEmpty {
+                    self.buffer.append(d)
+                    self.consumeRequests()
+                }
+                if isComplete { self.finish() }
+                else if !self.streamed { self.read() }
+            }
+        }
+
+        /// 循环处理 buffer 里的完整请求（支持 keep-alive 多请求）
+        private func consumeRequests() {
+            while !finished {
+                guard let sep = buffer.range(of: Data("\r\n\r\n".utf8)) else { return }
+                let headerData = buffer[buffer.startIndex..<sep.upperBound]
+                guard let headerText = String(data: headerData, encoding: .utf8) else { finish(); return }
+                let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
+                guard let requestLine = lines.first else { finish(); return }
+                let parts = requestLine.split(separator: " ")
+                guard parts.count >= 2 else { finish(); return }
+                let method = String(parts[0])
+                let target = String(parts[1])
+
+                var headers: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+                    let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                    headers[k] = v
+                }
+
+                let bodyStart = sep.upperBound
+                let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                let needed = bodyStart + contentLength
+                guard buffer.count >= needed else { return }
+                let body = contentLength > 0 ? Data(buffer[bodyStart..<needed]) : Data()
+                buffer = Data(buffer[needed...])
+
+                let accept = headers["accept"] ?? ""
+                let isSSE = accept.contains("text/event-stream")
+                handle(method: method, target: target, headers: headers, body: body, isSSE: isSSE)
+                if streamed { return }  // SSE 接管连接
+            }
+        }
+
+        private func handle(method: String, target: String, headers: [String: String], body: Data, isSSE: Bool) {
+            let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+            if path.hasPrefix("/api/") {
+                if isSSE {
+                    streamSSE(target: target, headers: headers)
+                } else {
+                    server.handleAPI(method: method, target: target, path: path, headers: headers, body: body) { [weak self] resp in
+                        self?.send(resp)
+                    }
+                }
+            } else {
+                server.serveStatic(path: path) { [weak self] resp in
+                    self?.send(resp)
+                }
+            }
+        }
+
+        private func send(_ resp: HTTPResponse) {
+            guard !finished else { return }
+            var data = Data()
+            data.append(Data("HTTP/1.1 \(resp.status) \(resp.reason)\r\n".utf8))
+            data.append(Data("Content-Type: \(resp.contentType)\r\n".utf8))
+            data.append(Data("Content-Length: \(resp.body.count)\r\n".utf8))
+            data.append(Data("Cache-Control: no-store\r\n".utf8))
+            data.append(Data("Connection: keep-alive\r\n\r\n".utf8))
+            data.append(resp.body)
+            connection.send(data, completion: .contentProcessed { _ in })
+        }
+
+        /// SSE 真流式转发：URLSession 的 bytes 逐块写回
+        private func streamSSE(target: String, headers: [String: String]) {
+            streamed = true
+            let base = server.baseURLString
+            guard !base.isEmpty, let url = URL(string: base + target) else {
+                endStream(); return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3600
+            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            if let auth = headers["authorization"] { req.setValue(auth, forHTTPHeaderField: "Authorization") }
+
+            var head = Data()
+            head.append(Data("HTTP/1.1 200 OK\r\n".utf8))
+            head.append(Data("Content-Type: text/event-stream; charset=utf-8\r\n".utf8))
+            head.append(Data("Cache-Control: no-cache\r\n".utf8))
+            head.append(Data("Transfer-Encoding: chunked\r\n".utf8))
+            head.append(Data("Connection: keep-alive\r\n\r\n".utf8))
+            connection.send(head, completion: .contentProcessed { [weak self] _ in
+                self?.pumpSSE(request: req)
+            })
+        }
+
+        private func pumpSSE(request: URLRequest) {
+            Task { [weak self] in
+                guard let self = self, !self.finished else { return }
+                do {
+                    let (bytes, _) = try await URLSession.shared.bytes(for: request)
+                    for try await line in bytes.lines {
+                        guard !self.finished else { break }
+                        var chunk = Data((line + "\n").utf8)
+                        var out = Data(String(format: "%x\r\n", chunk.count).utf8)
+                        out.append(chunk)
+                        out.append(Data("\r\n".utf8))
+                        self.connection.send(out, completion: .contentProcessed { _ in })
+                    }
+                } catch {
+                    // 出错也发一个符合 SSE 格式的错误事件，让网页 EventSource 收到并关闭
+                    let payload = Data("data: {\"error\":\"offline\"}\n\n".utf8)
+                    var out = Data(String(format: "%x\r\n", payload.count).utf8)
+                    out.append(payload); out.append(Data("\r\n".utf8))
+                    self.connection.send(out, completion: .contentProcessed { _ in })
+                }
+                self.endStream()
+            }
+        }
+
+        private func endStream() {
+            connection.send(Data("0\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
+                self?.finish()
+            })
+        }
+    }
+
+    // MARK: - API 转发 + 缓存
+
+    func handleAPI(method: String, target: String, path: String, headers: [String: String], body: Data, completion: @escaping (HTTPResponse) -> Void) {
+        let base = baseURLString
+        guard !base.isEmpty, let url = URL(string: base + target) else {
+            completion(HTTPResponse(status: 502, reason: "Bad Gateway",
+                body: Data("{\"ok\":false,\"error\":\"未配置服务器地址\"}".utf8),
+                contentType: "application/json; charset=utf-8"))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 30
+        for (k, v) in headers where ["content-type", "authorization", "if-none-match"].contains(k) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        if !body.isEmpty { req.httpBody = body }
+
+        let cacheable = method == "GET" && Self.isCacheable(path: path)
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, error in
+            guard let self = self else { return }
+            if let data = data, let http = resp as? HTTPURLResponse, http.statusCode < 500 {
+                if cacheable { self.storeCache(data, for: target) }
+                let type = http.allHeaderFields["Content-Type"] as? String ?? "application/json; charset=utf-8"
+                completion(HTTPResponse(status: http.statusCode, reason: Self.reason(http.statusCode), body: data, contentType: type))
+                return
+            }
+            if cacheable, let cached = self.cachedResponse(for: target) {
+                completion(HTTPResponse(status: 200, reason: "OK", body: cached, contentType: Self.contentType(for: path)))
+                return
+            }
+            let msg = (error?.localizedDescription ?? "服务器无响应").replacingOccurrences(of: "\"", with: "")
+            completion(HTTPResponse(status: 502, reason: "Bad Gateway",
+                body: Data("{\"ok\":false,\"error\":\"\(msg)\"}".utf8),
+                contentType: "application/json; charset=utf-8"))
+        }.resume()
+    }
+
+    // MARK: - 静态资源
+
+    func serveStatic(path: String, completion: @escaping (HTTPResponse) -> Void) {
+        let name = (path == "/" || path == "/index.html") ? "index.html" : String(path.dropFirst())
+        guard !name.contains("..") else {
+            completion(HTTPResponse(status: 403, reason: "Forbidden", body: Data(), contentType: "text/plain")); return
+        }
+        guard let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "WebAssets")
+                ?? Bundle.main.url(forResource: name, withExtension: nil) else {
+            completion(HTTPResponse(status: 404, reason: "Not Found", body: Data("not found".utf8), contentType: "text/plain")); return
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            completion(HTTPResponse(status: 500, reason: "Server Error", body: Data(), contentType: "text/plain")); return
+        }
+        completion(HTTPResponse(status: 200, reason: "OK", body: data, contentType: Self.contentType(for: name)))
+    }
+
+    // MARK: - 工具
+
+    static func isCacheable(path: String) -> Bool {
+        if path.hasPrefix("/api/cover/") || path.hasPrefix("/api/chapters/") { return true }
+        if path == "/api/books" { return true }
+        if path.hasPrefix("/api/books/") {
+            let rest = String(path.dropFirst("/api/books/".count))
+            return rest.split(separator: "/").first.flatMap { Int($0) } != nil
+        }
+        return false
+    }
+
+    static func contentType(for path: String) -> String {
+        if path.hasSuffix(".js") { return "application/javascript; charset=utf-8" }
+        if path.hasSuffix(".css") { return "text/css; charset=utf-8" }
+        if path.hasSuffix(".html") || path == "/" { return "text/html; charset=utf-8" }
+        if path.hasSuffix(".json") { return "application/json; charset=utf-8" }
+        if path.hasSuffix(".png") { return "image/png" }
+        if path.hasSuffix(".svg") { return "image/svg+xml" }
+        return "application/octet-stream"
+    }
+
+    static func reason(_ code: Int) -> String {
+        switch code {
+        case 200: return "OK"; case 201: return "Created"; case 204: return "No Content"
+        case 301, 302: return "Moved"; case 304: return "Not Modified"
+        case 400: return "Bad Request"; case 403: return "Forbidden"; case 404: return "Not Found"
+        case 500: return "Server Error"; default: return "Response"
+        }
+    }
+}
+
+struct HTTPResponse {
+    let status: Int
+    let reason: String
+    let body: Data
+    let contentType: String
+}

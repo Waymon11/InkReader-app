@@ -6,7 +6,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if settings.configured {
-                BookListView()
+                WebShellView()
             } else {
                 SetupView()
             }

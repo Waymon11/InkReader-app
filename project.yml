@@ -19,6 +19,10 @@ targets:
       - path: InkReader
         excludes:
           - Info.plist
+          - WebAssets
+    resources:
+      - path: InkReader/WebAssets
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moyue.inkreader
