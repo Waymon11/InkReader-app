@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "note": "版本必须与 App 内置基线一致或更高才会触发更新。改前端后把 version 加 1，并把变更过的文件同步到 NAS web/ios/ 目录。",
   "files": [
     "index.html",
