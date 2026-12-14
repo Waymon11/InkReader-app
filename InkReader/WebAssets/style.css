@@ -10,6 +10,8 @@
   --ok: #4a7c59;
   --warn: #b8863b;
   --shadow: 0 2px 12px rgba(60,50,30,.07);
+  /* 选区配色：文字保持正文原色(不反白)，底色调和，避免选中后发虚 */
+  --sel-bg: #d9c9a8;
   --read-line: 2.15; --read-space: .055em;
   /* 元信息字体：书架卡片与详情页共用，与阅读正文的宋体刻意区分 */
   --ui-meta-font: "MiSans", "HarmonyOS Sans SC", "Source Han Sans SC", "Noto Sans SC", "Noto Sans CJK SC",
@@ -21,17 +23,23 @@
 [data-theme="ink"] {
   --bg: #1e1f1d; --surface: #272925; --surface-2: #32342f; --ink: #e8e4d8;
   --ink-2: #a9a596; --line: #3d403a; --accent: #c98b7e; --accent-soft: #3a2f2b;
+  --sel-bg: #595048;
   --shadow: 0 2px 12px rgba(0,0,0,.3);
   --field-bg: rgba(255,255,255,.04);
 }
 [data-theme="green"] {
   --bg: #e9efe6; --surface: #f6faf4; --surface-2: #dfe8da; --ink: #2a3328;
   --ink-2: #5f6b5b; --line: #c8d6c2; --accent: #3f6b4a; --accent-soft: #dce9dc;
+  --sel-bg: #bfcfba;
 }
 [data-theme="paper"] {
   --bg: #e8dcc4; --surface: #f7efdd; --surface-2: #e0d2b6; --ink: #3a2e1f;
   --ink-2: #75654a; --line: #cdbb97; --accent: #9a5b35; --accent-soft: #ead9bd;
+  --sel-bg: #d8c49c;
 }
+/* 选区：只换底色，保留正文描边，选中前后字形一致 */
+::selection { background: var(--sel-bg, #d9c9a8); color: var(--ink); -webkit-text-fill-color: var(--ink); -webkit-text-stroke: var(--read-stroke, 0) currentColor; text-shadow: none; }
+::-moz-selection { background: var(--sel-bg, #d9c9a8); color: var(--ink); -webkit-text-stroke: var(--read-stroke, 0) currentColor; text-shadow: none; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body {
   font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
@@ -380,8 +388,10 @@ a { color: inherit; text-decoration: none; }
   /* 与 reader 容器一致：灰度抗锯齿，宋体的横画不会发虚/发粗 */
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   /* SimSun 没有 500/600 字重，光靠 font-weight 不会变粗（浏览器只会回落到 400）；
-     这里用极细描边把笔画补厚一点点，观感接近 reader 截图里的正文，又不会像伪粗体那样糊 */
-  -webkit-text-stroke: .35px currentColor;
+     这里用极细描边把笔画补厚一点点，观感接近 reader 截图里的正文，又不会像伪粗体那样糊。
+     --read-stroke 供 ::selection 继承，保证选中前后笔画粗细一致、不改字形 */
+  --read-stroke: .35px;
+  -webkit-text-stroke: var(--read-stroke) currentColor;
   padding: 24px 0 80px; min-height: 300px;
 }
 .reader-content p { text-indent: 2em; margin-bottom: .55em; }
@@ -772,7 +782,7 @@ a { color: inherit; text-decoration: none; }
   .reader.zen #reader-toolbar, .reader.zen #reader-foot,
   .reader.zen .layout-panel, .reader.zen .reader-panel { display: none; }
   .reader.zen .reader-head { border-bottom-color: transparent; }
-  .reader-content { padding: 16px 0 64px; -webkit-text-stroke: .28px currentColor; }
+  .reader-content { padding: 16px 0 64px; --read-stroke: .28px; }
   .reader-content.editing { outline-offset: 8px; }
   .reader-foot { margin-top: 14px; padding-bottom: 40px; }
   .layout-panel { position: fixed; left: 50%; right: auto; top: 50%; transform: translate(-50%, -50%); width: min(352px, 92vw); }
