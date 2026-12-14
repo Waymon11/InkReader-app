@@ -149,7 +149,9 @@ final class LocalProxyServer: @unchecked Sendable {
             dispatched = true
 
             let accept = headers["accept"] ?? ""
-            let isSSE = accept.contains("text/event-stream")
+            let barePath = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+            // Accept 头优先；缺失时按已知 SSE 端点路径兜底，避免缓存等长流误走 30s 超时的普通转发通道
+            let isSSE = accept.contains("text/event-stream") || Self.isSSEEndpoint(barePath)
             handle(method: method, target: target, headers: headers, body: body, isSSE: isSSE)
         }
 
@@ -184,14 +186,18 @@ final class LocalProxyServer: @unchecked Sendable {
             })
         }
 
-        /// SSE 真流式转发：URLSession 的 bytes 逐块写回
+        /// SSE 真流式转发：上游字节原样透传，代理只做 chunked 封装。
+        /// 早期实现用 bytes.lines 拆行再逐行拼回，会破坏 SSE 空行/注释行/多字节边界，
+        /// 且每行立即 send 无背压、错误事件缺 event: 头，导致点缓存就显示"缓存连接中断"。
         private func streamSSE(target: String, headers: [String: String]) {
             let base = server.baseURLString
             guard !base.isEmpty, let url = URL(string: base + target) else {
                 endStream(); return
             }
             var req = URLRequest(url: url)
+            req.httpMethod = "GET"
             req.timeoutInterval = 3600
+            req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             if let auth = headers["authorization"] { req.setValue(auth, forHTTPHeaderField: "Authorization") }
 
@@ -210,24 +216,37 @@ final class LocalProxyServer: @unchecked Sendable {
             Task { [weak self] in
                 guard let self = self, !self.finished else { return }
                 do {
-                    let (bytes, _) = try await URLSession.shared.bytes(for: request)
-                    for try await line in bytes.lines {
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: request)
+                    if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        throw NSError(domain: "InkReaderSSE", code: http.statusCode,
+                                      userInfo: [NSLocalizedDescriptionKey: "服务器返回 \(http.statusCode)"])
+                    }
+                    // 原样搬字节：事件边界完全由上游 SSE 决定，代理不解析、不重组
+                    while let chunk = try await bytes.read(upToCount: 16 * 1024), !chunk.isEmpty {
                         guard !self.finished else { break }
-                        var chunk = Data((line + "\n").utf8)
-                        var out = Data(String(format: "%x\r\n", chunk.count).utf8)
-                        out.append(chunk)
-                        out.append(Data("\r\n".utf8))
-                        self.connection.send(content: out, completion: .contentProcessed { _ in })
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            self.writeSSEChunk(chunk) { cont.resume() }
+                        }
                     }
                 } catch {
-                    // 出错也发一个符合 SSE 格式的错误事件，让网页 EventSource 收到并关闭
-                    let payload = Data("data: {\"error\":\"offline\"}\n\n".utf8)
-                    var out = Data(String(format: "%x\r\n", payload.count).utf8)
-                    out.append(payload); out.append(Data("\r\n".utf8))
-                    self.connection.send(content: out, completion: .contentProcessed { _ in })
+                    // 前端监听的是具名 error 事件，必须带 event: 头，否则只触发 onerror 显示笼统提示
+                    let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "")
+                    let payload = Data("event: error\ndata: {\"message\":\"缓存连接失败：\(msg)\"}\n\n".utf8)
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        self.writeSSEChunk(payload) { cont.resume() }
+                    }
                 }
                 self.endStream()
             }
+        }
+
+        /// 把一个数据块封装成 chunked 写回；completion 提供背压，避免连续 send 堆积/乱序。
+        private func writeSSEChunk(_ payload: Data, completion: @escaping () -> Void) {
+            guard !payload.isEmpty, !self.finished else { completion(); return }
+            var out = Data(String(format: "%zx\r\n", payload.count).utf8)
+            out.append(payload)
+            out.append(Data("\r\n".utf8))
+            connection.send(content: out, completion: .contentProcessed { _ in completion() })
         }
 
         private func endStream() {
@@ -299,6 +318,13 @@ final class LocalProxyServer: @unchecked Sendable {
     }
 
     // MARK: - 工具
+
+    /// 已知 SSE 端点（Accept 头缺失时的兜底识别）。与 server/src/index.js 保持一致。
+    static func isSSEEndpoint(_ path: String) -> Bool {
+        if path == "/api/search" || path == "/api/repair-all" || path == "/api/sources/bench" { return true }
+        if path.hasSuffix("/candidates") || path.hasSuffix("/cover-candidates/stream") || path.hasSuffix("/cache/stream") { return true }
+        return false
+    }
 
     static func isCacheable(path: String) -> Bool {
         if path.hasPrefix("/api/cover/") || path.hasPrefix("/api/chapters/") { return true }
