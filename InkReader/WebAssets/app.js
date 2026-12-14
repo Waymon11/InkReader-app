@@ -3,7 +3,7 @@ import { sameBookGroup, mergeSearchBook } from './search-merge.js?v=79';
 import { formatIntroBreaks } from './intro-format.js?v=79';
 import { isRestorableChapters } from './reader-snapshot.js?v=79';
 import { authorResultRank } from './author-search.js?v=79';
-import { flipEnabled, setFlipMode, createFlipPager, isShell } from './pageflip.js?v=79';
+import { flipEnabled, setFlipMode, createFlipPager } from './pageflip.js?v=83';
 const app = document.getElementById('app');
 
 const CATEGORIES = [
@@ -1777,24 +1777,32 @@ async function viewReader(bookId, chapterId) {
       <div class="reader-toolbar" id="reader-toolbar">${mobileBar}</div>
       <div class="cache-bar" id="cache-bar"></div>
       <div class="layout-panel" id="layout-panel">
-        <div class="lp-row lp-theme-row"><label>主题</label>
+        <div class="lp-group">
+          <div class="lp-group-title">主题</div>
           <div class="lp-themes">
             ${[['light', '宣纸'], ['paper', '羊皮'], ['green', '护眼'], ['ink', '夜间']].map(([v, t]) =>
               `<button class="lp-theme ${state.theme === v ? 'on' : ''}" data-pick="${v}">${t}</button>`).join('')}
           </div>
         </div>
-        <div class="lp-row"><label>字号</label><input type="range" id="lp-font" min="14" max="30" step="1" value="${layout.font}"></div>
-        <div class="lp-row"><label>行距</label><input type="range" id="lp-line" min="1.5" max="2.6" step="0.05" value="${layout.line}"></div>
-        <div class="lp-row"><label>字距</label><input type="range" id="lp-space" min="0" max="0.12" step="0.005" value="${layout.space}"></div>
-        <div class="lp-row lp-width-row"><label>页宽</label><input type="range" id="lp-width" min="600" max="1100" step="20" value="${layout.width}"></div>
-        <div class="lp-presets"><button class="btn btn-sm" data-preset="compact">紧凑</button>
-          <button class="btn btn-sm" data-preset="normal">标准</button>
-          <button class="btn btn-sm" data-preset="loose">疏朗</button></div>
-        <div class="lp-row lp-flip-row"><label>翻页</label>
-          <button class="btn btn-sm lp-flip ${flipEnabled() ? 'on' : ''}" data-flip="on">翻书</button>
-          <button class="btn btn-sm lp-flip ${flipEnabled() ? '' : 'on'}" data-flip="off">滚动</button></div>
-        ${isPhone() ? '' : `<div class="lp-shortcuts">
-          <div class="lp-shortcuts-title">翻页快捷键</div>
+        <div class="lp-group">
+          <div class="lp-group-title">排版<span class="lp-group-hint">一键套用</span></div>
+          <div class="lp-row"><label>字号</label><input type="range" id="lp-font" min="14" max="30" step="1" value="${layout.font}"></div>
+          <div class="lp-row"><label>行距</label><input type="range" id="lp-line" min="1.5" max="2.6" step="0.05" value="${layout.line}"></div>
+          <div class="lp-row"><label>字距</label><input type="range" id="lp-space" min="0" max="0.12" step="0.005" value="${layout.space}"></div>
+          <div class="lp-row lp-width-row"><label>页宽</label><input type="range" id="lp-width" min="600" max="1100" step="20" value="${layout.width}"></div>
+          <div class="lp-presets"><button class="btn btn-sm" data-preset="compact">紧凑</button>
+            <button class="btn btn-sm" data-preset="normal">标准</button>
+            <button class="btn btn-sm" data-preset="loose">疏朗</button></div>
+        </div>
+        <div class="lp-group">
+          <div class="lp-group-title">翻页</div>
+          <div class="lp-flip-opts">
+            <button class="btn btn-sm lp-flip ${flipEnabled() ? 'on' : ''}" data-flip="on">翻书</button>
+            <button class="btn btn-sm lp-flip ${flipEnabled() ? '' : 'on'}" data-flip="off">滚动</button>
+          </div>
+        </div>
+        ${isPhone() ? '' : `<div class="lp-group lp-shortcuts">
+          <div class="lp-group-title">翻页快捷键</div>
           <div class="lp-row"><label>上一页</label><button class="btn btn-sm lp-key" data-shortcut="prev">${shortcutLabel(readShortcuts().prev)}</button></div>
           <div class="lp-row"><label>下一页</label><button class="btn btn-sm lp-key" data-shortcut="next">${shortcutLabel(readShortcuts().next)}</button></div>
         </div>`}
@@ -2234,8 +2242,9 @@ async function viewReader(bookId, chapterId) {
       }
     }
 
-    // ---- 章内分页翻书：App 壳内默认启用，网页端可在排版面板打开 ----
-    // 放在所有翻章/进度函数定义之后，回调闭包引用的是上面已声明的常量。
+    // ---- 章内分页翻书：App 壳与手机 web 默认启用，桌面 web 可手动打开 ----
+    // contentEl 必须在 createFlipPager 之前定义（下方编辑逻辑复用同一引用），否则 TDZ 报错。
+    const contentEl = document.getElementById('content');
     if (flipEnabled() && !preview && !editing) {
       flipPager = createFlipPager({
         viewer: document.getElementById('viewer'),
@@ -2276,7 +2285,6 @@ async function viewReader(bookId, chapterId) {
     if (!isPhone()) readerTurn = { prev: turnPrev, next: turnNext, isEditing: () => editing };
 
     // ---- 正文原位编辑：点「编辑」进入，再点同一个按钮保存 ----
-    const contentEl = document.getElementById('content');
     const readerFoot = document.getElementById('reader-foot');
     const setMode = (on) => {
       // 编辑需要连续滚动 + contenteditable，多列分页放不下光标：进编辑态先销毁分页控制器，

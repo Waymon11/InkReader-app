@@ -1,26 +1,26 @@
-// 章内分页翻书引擎（仅 App 壳内默认启用，网页端可手动开）
+// 章内分页翻书引擎（App 壳与手机 web 默认启用，桌面 web 默认滚动，均可手动切换）
 // 设计要点：
 // 1. 用 CSS 多列把一章正文排成若干「页」，横向 translateX 翻页，带书页过场动画。
 // 2. 进度沿用原 0–1 ratio：页号 p ↔ ratio=p/(pages-1)，书签/目录/服务端账本全部兼容。
 // 3. 任何布局测量失败（页数为 0 / 尺寸异常）自动退回原生滚动，绝不白屏卡死。
 // 4. 编辑态由外部切回滚动模式，contenteditable 不在多列里工作。
 const FLIP_KEY = 'ink-flip-mode';
-const VERSION = '?v=79';
 
-// 只有 App 壳（本地代理 127.0.0.1）默认开翻页；网页端默认滚动，可手动打开。
+// App 壳（本地代理 127.0.0.1）与手机 web（宽度≤800px）默认翻书；桌面 web 默认滚动。
+// 复用 app.js 的 isPhone 判定，保证「手机 web 与 App 体验一致」。手动设置优先。
 export function isShell() {
   return location.hostname === '127.0.0.1' || location.hostname === 'localhost';
 }
+const isPhoneWidth = () => window.matchMedia('(max-width: 800px)').matches;
 export function flipEnabled() {
   const saved = localStorage.getItem(FLIP_KEY);
   if (saved === 'on') return true;
   if (saved === 'off') return false;
-  return isShell();
+  return isShell() || isPhoneWidth();
 }
 export function setFlipMode(on) {
   localStorage.setItem(FLIP_KEY, on ? 'on' : 'off');
 }
-export function flipModeVersion() { return VERSION; }
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
