@@ -151,7 +151,7 @@ final class LocalProxyServer: @unchecked Sendable {
             let accept = headers["accept"] ?? ""
             let barePath = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
             // Accept 头优先；缺失时按已知 SSE 端点路径兜底，避免缓存等长流误走 30s 超时的普通转发通道
-            let isSSE = accept.contains("text/event-stream") || Self.isSSEEndpoint(barePath)
+            let isSSE = accept.contains("text/event-stream") || LocalProxyServer.isSSEEndpoint(barePath)
             handle(method: method, target: target, headers: headers, body: body, isSSE: isSSE)
         }
 
@@ -221,11 +221,25 @@ final class LocalProxyServer: @unchecked Sendable {
                         throw NSError(domain: "InkReaderSSE", code: http.statusCode,
                                       userInfo: [NSLocalizedDescriptionKey: "服务器返回 \(http.statusCode)"])
                     }
-                    // 原样搬字节：事件边界完全由上游 SSE 决定，代理不解析、不重组
-                    while let chunk = try await bytes.read(upToCount: 16 * 1024), !chunk.isEmpty {
-                        guard !self.finished else { break }
+                    // 原样搬字节：事件边界完全由上游 SSE 决定，代理不解析、不重组。
+                    // URLSession.AsyncBytes 逐字节产出(UInt8)，攒够一块再写回，带背压。
+                    var pending = Data()
+                    pending.reserveCapacity(16 * 1024)
+                    for try await byte in bytes {
+                        if self.finished { break }
+                        pending.append(byte)
+                        if pending.count >= 16 * 1024 {
+                            let block = pending
+                            pending.removeAll(keepingCapacity: true)
+                            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                                self.writeSSEChunk(block) { cont.resume() }
+                            }
+                        }
+                    }
+                    if !pending.isEmpty, !self.finished {
+                        let block = pending
                         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                            self.writeSSEChunk(chunk) { cont.resume() }
+                            self.writeSSEChunk(block) { cont.resume() }
                         }
                     }
                 } catch {
