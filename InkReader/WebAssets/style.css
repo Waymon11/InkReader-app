@@ -801,9 +801,15 @@ a { color: inherit; text-decoration: none; }
   position: relative;
   height: var(--flip-h, calc(100dvh - 96px));
   overflow: hidden;
-  touch-action: pan-y;
+  /* 翻页阅读锁死纵向手势：斜滑误触不再触发整页滚动/橡皮筋回弹（那会把正文推下、顶栏带跑） */
+  touch-action: none;
+  overscroll-behavior: none;
   -webkit-overflow-scrolling: auto;
 }
+/* 翻页模式整页不可纵向拉动；顶栏退出 sticky，避免回弹时跟着漂移。
+   flip-on 仅在分页激活时挂到 <html>，编辑态/桌面滚动销毁后自动解除。 */
+html.flip-on, html.flip-on body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.flip-on .reader-top { position: relative; }
 .flip-track {
   will-change: transform;
   transition: transform .32s cubic-bezier(.22,.61,.36,1);
