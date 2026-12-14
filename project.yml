@@ -20,13 +20,9 @@ targets:
         excludes:
           - Info.plist
           - WebAssets
-    resources:
+      # WebAssets 作为 folder reference 加入 sources，XcodeGen 会复制整个目录进 bundle
       - path: InkReader/WebAssets
-    scripts:
-      - name: Copy WebAssets into bundle
-        script: |
-          mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/WebAssets"
-          cp -R "${SRCROOT}/InkReader/WebAssets/." "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/WebAssets/"
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.moyue.inkreader
