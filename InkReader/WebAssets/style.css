@@ -839,11 +839,5 @@ html.flip-on, html.flip-on body { height: 100%; overflow: hidden; overscroll-beh
   overflow: visible;
 }
 .reader-content.flip-columns p { break-inside: auto; page-break-inside: auto; }
-.flip-badge {
-  position: fixed; right: 10px; bottom: 8px; z-index: 8;
-  font-size: 11px; color: var(--ink-2); opacity: .55;
-  letter-spacing: .06em; pointer-events: none;
-  font-variant-numeric: tabular-nums;
-}
 /* 分页模式下隐藏章末编辑条（编辑态由脚本切回滚动） */
 .flip-on #reader-foot { display: none !important; }
