@@ -21,10 +21,12 @@ struct WebShellView: View {
 
             Menu {
                 Button {
-                    // 刷新 = 丢弃沙盒里的旧网页资源，回落到内置最新版，再重载页面。
-                    // 否则沙盒旧 CSS 会一直盖住内置修复，点了刷新也看不到变化。
-                    WebAssetUpdater.shared.resetSandbox()
-                    reloadToken += 1
+                    // 刷新 = 清掉沙盒后立刻重拉热更新，等新资源落地再重载。
+                    // 旧实现清完直接 load()，本地代理会回落内置旧前端，导致工具栏又显示；必须重载回来。
+                    let token = $reloadToken
+                    WebAssetUpdater.shared.refresh(base: LocalProxyServer.shared.baseURLString) {
+                        token.wrappedValue += 1
+                    }
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }

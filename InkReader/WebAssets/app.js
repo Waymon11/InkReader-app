@@ -1746,7 +1746,7 @@ async function viewReader(bookId, chapterId) {
       readingRatio = pendingBookmarkPos.ratio;
       pendingBookmarkPos = null;
     }
-    // 桌面：按钮竖排分列左右空白区；手机：工具栏收到标题栏下方，点正文可整体收起
+    // 桌面：按钮竖排分列左右空白区；手机：工具栏收到标题栏下方，默认收起，点正文中部显示
     const backLabel = preview ? '返回' : '书架';
     const sideLeft = preview
       ? toolBtn('prev', '上一章')
@@ -2952,11 +2952,14 @@ function route() {
   if (parts[0] === 'book' && bookById(parts[1])) setPageTitle(bookById(parts[1]).name);
   else if (parts[0] === 'read' && bookById(parts[1])) setPageTitle(bookById(parts[1]).name);
   else setPageTitle(LEVEL_TITLE[parts[0]] || '书架');
-  // 沉浸状态只在一次阅读里延续；回到书架/详情就恢复默认，下次打开章节先看标题与工具栏
+  // 沉浸状态只在一次阅读里延续；回到书架/详情就恢复默认，下次打开章节只显示标题，点正文中部再显示工具栏
   if (parts[0] !== 'read') {
     readerZen = false;
     readerTurn = null; // 离开阅读页才停侧键翻页；换章时保留，避免异步渲染空窗期按键丢失
     readerToken++; // 离开阅读页时作废尚未完成的渲染，避免旧章节覆盖新页面
+  } else if (!lastRouteWasReader) {
+    // 从书架/详情进入阅读页默认沉浸，工具栏点正文中部再显示；换章沿用当前开合状态
+    readerZen = true;
   }
   if (activePreview) {
     const stillReading = parts[0] === 'read' && String(parts[1]) === String(activePreview.id);
