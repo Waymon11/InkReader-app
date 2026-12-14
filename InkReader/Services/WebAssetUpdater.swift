@@ -9,7 +9,9 @@ final class WebAssetUpdater {
 
     private let fm = FileManager.default
     let dir: URL
-    private let bundledVersion = 2
+    // 内置 WebAssets 基线：2=章内分页；4=翻页锁死纵向滚动(v86 前端)。
+    // 沙盒里版本 <= 此值的旧资源一律丢弃，确保内置修复不被旧热更新覆盖。
+    private let bundledVersion = 4
     private var checking = false
 
     private var versionURL: URL { dir.appendingPathComponent(".version") }
@@ -21,6 +23,24 @@ final class WebAssetUpdater {
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         dir = support.appendingPathComponent("WebAssets", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        pruneStaleSandbox()
+    }
+
+    /// 清掉沙盒里版本不高于内置的过期资源（如旧版 CSS），让内置修复版生效。
+    /// 沙盒加载优先于 Bundle，若不清，旧热更新会一直盖住新打包的修复。
+    private func pruneStaleSandbox() {
+        let v = (try? String(contentsOf: versionURL, encoding: .utf8))
+            .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let v = v, v > bundledVersion { return } // 沙盒确实更新，保留
+        clearSandboxFiles()
+    }
+
+    /// 刷新按钮调用：丢弃沙盒资源，回落到内置最新版。
+    func resetSandbox() { clearSandboxFiles() }
+
+    private func clearSandboxFiles() {
+        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for item in items { try? fm.removeItem(at: item) }
     }
 
     /// 当前生效版本：沙盒版本与内置版本取高者（内置是基线，沙盒不得低于它）

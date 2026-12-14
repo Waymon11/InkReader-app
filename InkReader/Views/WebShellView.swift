@@ -21,6 +21,9 @@ struct WebShellView: View {
 
             Menu {
                 Button {
+                    // 刷新 = 丢弃沙盒里的旧网页资源，回落到内置最新版，再重载页面。
+                    // 否则沙盒旧 CSS 会一直盖住内置修复，点了刷新也看不到变化。
+                    WebAssetUpdater.shared.resetSandbox()
                     reloadToken += 1
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
@@ -112,7 +115,9 @@ private struct WebViewContainer: UIViewRepresentable {
             WKUserScript(source: hook, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.scrollView.bounces = true
+        // 关掉 WKWebView 原生橡皮筋回弹：翻页阅读时上下拉会拽出空白、顶栏跟着漂移，
+        // 这是原生层行为，网页 CSS 的 overflow/overscroll 管不住，必须从壳里关。
+        webView.scrollView.bounces = false
         webView.allowsBackForwardNavigationGestures = true
         bridge.webView = webView
         context.coordinator.webView = webView
