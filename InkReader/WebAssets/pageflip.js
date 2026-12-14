@@ -80,14 +80,6 @@ export function createFlipPager(opts) {
   function apply() {
     const x = -page * cw;
     track.style.transform = `translate3d(${x}px,0,0)`;
-    // 页码角标：贴底右侧，与章节进度分开，翻页时轻提示
-    let badge = viewer.querySelector('.flip-badge');
-    if (!badge) {
-      badge = document.createElement('div');
-      badge.className = 'flip-badge';
-      viewer.appendChild(badge);
-    }
-    badge.textContent = `${page + 1} / ${pages}`;
   }
 
   function emitProgress() {
@@ -162,8 +154,6 @@ export function createFlipPager(opts) {
     viewer.classList.remove('flip-viewport');
     html.classList.remove('flip-on');
     if (track) {
-      const badge = viewer.querySelector('.flip-badge');
-      if (badge) badge.remove();
       viewer.insertBefore(content, track);
       track.remove();
     }
