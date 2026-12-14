@@ -3,6 +3,7 @@ import { sameBookGroup, mergeSearchBook } from './search-merge.js?v=79';
 import { formatIntroBreaks } from './intro-format.js?v=79';
 import { isRestorableChapters } from './reader-snapshot.js?v=79';
 import { authorResultRank } from './author-search.js?v=79';
+import { flipEnabled, setFlipMode, createFlipPager, isShell } from './pageflip.js?v=79';
 const app = document.getElementById('app');
 
 const CATEGORIES = [
@@ -1471,6 +1472,8 @@ let scrollHandler = null;
 let readerRO = null;
 let progressTimer = 0;
 let zoneHandler = null;
+// 章内分页控制器（仅 App 壳内默认启用）；换章/离开阅读页时随 clearKeyHandler 销毁
+let flipPager = null;
 // 正在录制的翻页快捷键：{ which, btn }，录制期间吞掉一切按键/侧键，避免边录边翻页
 let recordingShortcut = null;
 // 手机沉浸（隐藏工具栏）状态：翻章后沿用，不用每次重新点一次收回
@@ -1482,6 +1485,7 @@ function clearKeyHandler() {
   if (readerRO) { readerRO.disconnect(); readerRO = null; }
   if (progressTimer) { clearTimeout(progressTimer); progressTimer = 0; }
   if (zoneHandler) { document.removeEventListener('click', zoneHandler); zoneHandler = null; }
+  if (flipPager) { flipPager.destroy(); flipPager = null; }
 }
 function docRatio() {
   const h = document.documentElement;
@@ -1786,6 +1790,9 @@ async function viewReader(bookId, chapterId) {
         <div class="lp-presets"><button class="btn btn-sm" data-preset="compact">紧凑</button>
           <button class="btn btn-sm" data-preset="normal">标准</button>
           <button class="btn btn-sm" data-preset="loose">疏朗</button></div>
+        <div class="lp-row lp-flip-row"><label>翻页</label>
+          <button class="btn btn-sm lp-flip ${flipEnabled() ? 'on' : ''}" data-flip="on">翻书</button>
+          <button class="btn btn-sm lp-flip ${flipEnabled() ? '' : 'on'}" data-flip="off">滚动</button></div>
         ${isPhone() ? '' : `<div class="lp-shortcuts">
           <div class="lp-shortcuts-title">翻页快捷键</div>
           <div class="lp-row"><label>上一页</label><button class="btn btn-sm lp-key" data-shortcut="prev">${shortcutLabel(readShortcuts().prev)}</button></div>
@@ -1839,6 +1846,8 @@ async function viewReader(bookId, chapterId) {
     });
     // 正文排版/字体加载会改文档高度，按「比例」而不是固定像素恢复；多帧兜底防 iOS 回弹。
     const restoreScroll = (ratio) => {
+      // 分页模式下由翻页控制器定位到对应页，不走 document 滚动
+      if (flipPager) { flipPager.syncFromRatio(ratio); return; }
       const h = document.documentElement;
       const max = h.scrollHeight - h.clientHeight;
       if (max > 0) window.scrollTo(0, Math.round(ratio * max));
@@ -1866,17 +1875,21 @@ async function viewReader(bookId, chapterId) {
     // 表现为「点了没反应、过一会连跳几章」。250ms 内的重复翻页直接忽略。
     let lastTurnAt = 0;
     const canTurn = () => { const now = Date.now(); if (now - lastTurnAt < 250) return false; lastTurnAt = now; return true; };
-    const turnPrev = () => {
-      const target = prevReadableIdx(chapters, idx);
-      if (target < 0) { toast('已经是第一章'); return false; }
+    // 纯翻章动作（不含章内翻页），供分页模式翻到首/末页时续翻下一章
+    const goChapter = (dir) => {
+      const target = dir < 0 ? prevReadableIdx(chapters, idx) : nextReadableIdx(chapters, idx);
+      if (target < 0) { toast(dir < 0 ? '已经是第一章' : '已经是最后一章'); return false; }
       if (!canTurn()) return true;
       navigateRead(`/read/${bookId}/${chapters[target].id}`); return true;
     };
+    const turnPrev = () => {
+      // 分页模式：先翻上一页，翻到首页再由控制器回调 goChapter(-1)
+      if (flipPager) return flipPager.flip(-1);
+      return goChapter(-1);
+    };
     const turnNext = () => {
-      const target = nextReadableIdx(chapters, idx);
-      if (target < 0) { toast('已经是最后一章'); return false; }
-      if (!canTurn()) return true;
-      navigateRead(`/read/${bookId}/${chapters[target].id}`); return true;
+      if (flipPager) return flipPager.flip(1);
+      return goChapter(1);
     };
     // 同一动作在桌面竖排条和手机横排条各有一份按钮，统一按 data-act 分发
     let toggleEdit = () => {};
@@ -1935,8 +1948,11 @@ async function viewReader(bookId, chapterId) {
       const fn = acts[el.dataset.act];
       if (fn) el.onclick = (ev) => { ev.stopPropagation(); fn(ev.currentTarget); };
     });
-    if (idx === 0) app.querySelectorAll('[data-act="prev"]').forEach(el => el.disabled = true);
-    if (idx === chapters.length - 1) app.querySelectorAll('[data-act="next"]').forEach(el => el.disabled = true);
+    // 分页模式下 prev/next 先翻页，不能因处于首/末章就禁用
+    if (!(flipEnabled() && !preview)) {
+      if (idx === 0) app.querySelectorAll('[data-act="prev"]').forEach(el => el.disabled = true);
+      if (idx === chapters.length - 1) app.querySelectorAll('[data-act="next"]').forEach(el => el.disabled = true);
+    }
 
     // ---- 书签 ----
     const bmList = document.getElementById('bm-list');
@@ -2158,6 +2174,14 @@ async function viewReader(bookId, chapterId) {
       applyTheme();
       app.querySelectorAll('.lp-theme').forEach(x => x.classList.toggle('on', x.dataset.pick === state.theme));
     });
+    // 翻页方式切换：保存偏好后重绘当前章，让分页控制器按新模式建立/销毁
+    app.querySelectorAll('.lp-flip').forEach(b => b.onclick = (e) => {
+      e.stopPropagation();
+      const on = b.dataset.flip === 'on';
+      setFlipMode(on);
+      app.querySelectorAll('.lp-flip').forEach(x => x.classList.toggle('on', (x.dataset.flip === 'on') === on));
+      viewReader(bookId, chapterId);
+    });
     // 点正文或空白处收起面板（面板内部、工具按钮自身都不触发）
     app.onclick = (e) => {
       const inLayout = panel.contains(e.target), inBm = bmPanel.contains(e.target);
@@ -2210,6 +2234,33 @@ async function viewReader(bookId, chapterId) {
       }
     }
 
+    // ---- 章内分页翻书：App 壳内默认启用，网页端可在排版面板打开 ----
+    // 放在所有翻章/进度函数定义之后，回调闭包引用的是上面已声明的常量。
+    if (flipEnabled() && !preview && !editing) {
+      flipPager = createFlipPager({
+        viewer: document.getElementById('viewer'),
+        content: contentEl,
+        header: app.querySelector('.reader-top'),
+        ratio: readingRatio,
+        isBlocked: () => editing || panel.classList.contains('open') || bmPanel.classList.contains('open') || drawer.classList.contains('open'),
+        onProgress: (r) => {
+          readingRatio = r;
+          sessionStorage.setItem(posKey, JSON.stringify({ r, ts: ts() }));
+          if (progressTimer) clearTimeout(progressTimer);
+          progressTimer = setTimeout(() => saveProgress(r), 400);
+        },
+        onFlipEdge: (dir) => goChapter(dir),
+        onZen: () => {
+          if (readerWrap && !readerWrap.classList.contains('zen')) {
+            readerZen = true; readerWrap.classList.add('zen');
+          }
+        },
+      });
+      // 手机横排工具栏下的页码由控制器绘制，原章末编辑条隐藏
+      const foot = document.getElementById('reader-foot');
+      if (foot) foot.hidden = true;
+    }
+
     keyHandler = (e) => {
       if (recordingShortcut) return;
       if (editing || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
@@ -2228,8 +2279,16 @@ async function viewReader(bookId, chapterId) {
     const contentEl = document.getElementById('content');
     const readerFoot = document.getElementById('reader-foot');
     const setMode = (on) => {
+      // 编辑需要连续滚动 + contenteditable，多列分页放不下光标：进编辑态先销毁分页控制器，
+      // 并按当前页对应的 ratio 恢复文档滚动，避免光标落到章首。
+      const ratioBefore = flipPager ? flipPager.ratio() : docRatio();
+      if (on && flipPager) {
+        flipPager.destroy(); flipPager = null;
+        const max = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+        if (max > 0) window.scrollTo(0, Math.round(ratioBefore * max));
+      }
       // 先冻结位置：进入编辑态会改 contenteditable、光标、手机键盘，任何一步都可能把页面带走
-      const lockedRatio = docRatio();
+      const lockedRatio = ratioBefore;
       const lockedY = window.scrollY;
       if (on) readingRatio = lockedRatio;
       editing = on;
@@ -2824,6 +2883,8 @@ function applySpacing() {
   root.style.setProperty('--read-space', l.space + 'em');
   root.style.setProperty('--reader-width', l.width + 'px');
   root.style.setProperty('--read-font', l.font + 'px');
+  // 字号/行距变了会改变每章页数：让分页控制器重新测量并定位到当前页
+  if (flipPager) setTimeout(() => { if (flipPager) flipPager.measure(); }, 60);
 }
 // 桌面阅读按钮列贴着正文两侧空白；空白不够时退回标题下的横排工具栏
 function syncReaderSides() {

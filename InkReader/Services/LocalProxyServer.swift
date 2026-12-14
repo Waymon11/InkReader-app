@@ -26,6 +26,8 @@ final class LocalProxyServer: @unchecked Sendable {
 
     func start() {
         guard listener == nil else { return }
+        // 触发 WebAssets 热更新检查（异步、失败静默）；ported 端口就绪后 WebView 才加载
+        WebAssetUpdater.shared.check(base: baseURLString)
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         guard let l = try? NWListener(using: params) else { return }
@@ -277,8 +279,14 @@ final class LocalProxyServer: @unchecked Sendable {
 
     func serveStatic(path: String, completion: @escaping (HTTPResponse) -> Void) {
         let name = (path == "/" || path == "/index.html") ? "index.html" : String(path.dropFirst())
-        guard !name.contains("..") else {
+        guard !name.contains(".."), !name.contains("/"), !name.contains("\\") else {
             completion(HTTPResponse(status: 403, reason: "Forbidden", body: Data(), contentType: "text/plain")); return
+        }
+        // 沙盒热更新资源优先；没有再回落内置 Bundle
+        let sandbox = WebAssetUpdater.shared.dir.appendingPathComponent(name)
+        if let data = try? Data(contentsOf: sandbox) {
+            completion(HTTPResponse(status: 200, reason: "OK", body: data, contentType: Self.contentType(for: name)))
+            return
         }
         guard let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "WebAssets")
                 ?? Bundle.main.url(forResource: name, withExtension: nil) else {

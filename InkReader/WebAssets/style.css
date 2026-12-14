@@ -775,3 +775,51 @@ a { color: inherit; text-decoration: none; }
   .detail-left .net-meta-result { flex: 1 1 100%; width: 100%; }
   .detail-cover { width: 116px; }
 }
+
+/* ============ 章内分页翻书（仅 App 壳内默认启用）============
+   作用域锁在 #viewer.flip-viewport，网页端不触发，现有 UI 零影响。
+   分页只动正文排版与滚动方式，顶栏/工具栏/标题居中全部沿用原样式。 */
+#viewer.flip-viewport {
+  position: relative;
+  height: var(--flip-h, calc(100dvh - 96px));
+  overflow: hidden;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: auto;
+}
+.flip-track {
+  will-change: transform;
+  transition: transform .32s cubic-bezier(.22,.61,.36,1);
+}
+.flip-track.flip-next::after,
+.flip-track.flip-prev::after {
+  content: ''; position: fixed; top: 0; bottom: 0; width: 46vw;
+  pointer-events: none; z-index: 5; opacity: 0;
+}
+.flip-track.flip-next::after {
+  right: 0;
+  background: linear-gradient(90deg, transparent, rgba(0,0,0,.12) 55%, rgba(0,0,0,.03));
+  animation: flip-sweep-next .34s ease-out;
+}
+.flip-track.flip-prev::after {
+  left: 0;
+  background: linear-gradient(270deg, transparent, rgba(0,0,0,.12) 55%, rgba(0,0,0,.03));
+  animation: flip-sweep-prev .34s ease-out;
+}
+@keyframes flip-sweep-next { 0% { opacity: .9; transform: translateX(60%); } 100% { opacity: 0; transform: translateX(-40%); } }
+@keyframes flip-sweep-prev { 0% { opacity: .9; transform: translateX(-60%); } 100% { opacity: 0; transform: translateX(40%); } }
+.reader-content.flip-columns {
+  column-fill: auto;
+  column-gap: 0;
+  padding: 12px 0 20px;
+  min-height: 0;
+  overflow: visible;
+}
+.reader-content.flip-columns p { break-inside: auto; page-break-inside: auto; }
+.flip-badge {
+  position: fixed; right: 10px; bottom: 8px; z-index: 8;
+  font-size: 11px; color: var(--ink-2); opacity: .55;
+  letter-spacing: .06em; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+/* 分页模式下隐藏章末编辑条（编辑态由脚本切回滚动） */
+.flip-on #reader-foot { display: none !important; }
