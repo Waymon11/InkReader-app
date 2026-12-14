@@ -2,42 +2,42 @@ import SwiftUI
 import WebKit
 
 /// 套壳主界面：WKWebView 加载本地代理，网页内容原样呈现（UI 与手机 web 完全一致）。
-/// 本地代理负责静态资源离线 + API 转发/缓存，WebView 本身不依赖 Service Worker。
+/// 不加原生导航栏，网页自己占满屏幕，和主屏幕 PWA 的观感一致。
+/// 局部操作（刷新 / 服务器地址）收进右上角一个不占布局的小悬浮入口。
 struct WebShellView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var showSettings = false
     @State private var reloadToken = 0
 
     var body: some View {
-        NavigationStack {
+        ZStack(alignment: .topTrailing) {
             WebViewContainer(reloadToken: $reloadToken)
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("墨阅")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                reloadToken += 1
-                            } label: {
-                                Label("刷新", systemImage: "arrow.clockwise")
-                            }
-                            Button {
-                                showSettings = true
-                            } label: {
-                                Label("服务器地址", systemImage: "gearshape")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                    }
+
+            Menu {
+                Button {
+                    reloadToken += 1
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
                 }
-                .sheet(isPresented: $showSettings) {
-                    SetupView(onSaved: {
-                        reloadToken += 1
-                    })
-                    .environmentObject(settings)
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("服务器地址", systemImage: "gearshape")
                 }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .opacity(0.45)
+                    .padding(10)
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            SetupView(onSaved: {
+                reloadToken += 1
+            })
+            .environmentObject(settings)
         }
     }
 }
