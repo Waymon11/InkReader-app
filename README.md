@@ -15,6 +15,10 @@
 - 内置前端资源随 App 打包，同时支持从服务端热更新；更新失败时回退到内置版本。
 - 阅读页默认沉浸显示，点正文唤出工具栏；支持离线缓存与字体、主题设置。
 
+## 下载
+
+已构建好的未签名 IPA 放在 [Releases](https://github.com/Waymon11/InkReader-ios/releases) 页面，下载 `InkReader.ipa` 即可。未签名 IPA 需要通过 SideStore / AltStore 等自签方式安装到手机，具体步骤见 [安装指南](安装指南.md)。
+
 ## 构建
 
 项目用 XcodeGen 管理工程，仓库里不含 `.xcodeproj`。本机构建先安装 XcodeGen，然后：
@@ -26,7 +30,7 @@ open InkReader.xcodeproj
 
 用 Xcode 选择 iOS 目标编译即可。签名配置按需自行设置。
 
-仓库里的 GitHub Actions 工作流会在每次 push 到 `main` 时自动构建一个未签名的 IPA，作为 Artifact 上传，可从 Actions 运行页面下载。未签名 IPA 需要通过 SideStore / AltStore 等自签方式安装到手机，具体步骤见 [安装指南](安装指南.md)。
+仓库里的 GitHub Actions 工作流会在每次 push 到 `main` 时自动构建一个未签名的 IPA，作为 Artifact 上传，可从 Actions 运行页面下载。
 
 ## 目录
 
