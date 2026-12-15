@@ -1602,6 +1602,9 @@ function startCache(bookId, bar) {
 
 // 设备离线缓存的账本：记下本书预热过哪些章节 URL，释放空间时才能精准删除
 const OFFLINE_PREFIX = '/__ink_offline/book-';
+// App 套壳（WKWebView）注入了 moyueTheme 消息通道；PWA 浏览器没有。
+// 用它区分运行环境：App 内章节正文由原生本地代理落盘缓存，不走 Service Worker。
+const inAppShell = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.moyueTheme);
 async function offlineCache() {
   if (!('caches' in window)) return null;
   const keys = await caches.keys();
@@ -1612,14 +1615,26 @@ function offlineCachePath(u) {
   try { return new URL(u, location.origin).pathname; } catch { return u; }
 }
 async function writeOfflineManifest(bookId, urls) {
+  const payload = JSON.stringify({ urls: urls.map(offlineCachePath), at: Date.now() });
+  // App 套壳里章节由原生代理落盘，不进浏览器 Cache Storage；清单放 localStorage 才读得到。
+  if (inAppShell) {
+    try { localStorage.setItem(OFFLINE_PREFIX + bookId, payload); } catch {}
+    return;
+  }
   const cache = await offlineCache();
   if (!cache) return;
-  await cache.put(OFFLINE_PREFIX + bookId, new Response(
-    JSON.stringify({ urls: urls.map(offlineCachePath), at: Date.now() }),
-    { headers: { 'Content-Type': 'application/json' } }
-  ));
+  await cache.put(OFFLINE_PREFIX + bookId, new Response(payload,
+    { headers: { 'Content-Type': 'application/json' } }));
 }
 async function deviceCacheCount(bookId) {
+  if (inAppShell) {
+    // App 套壳：清单在 localStorage，章节正文由原生代理落盘；按清单章数显示。
+    try {
+      const s = localStorage.getItem(OFFLINE_PREFIX + bookId);
+      const m = s ? JSON.parse(s) : null;
+      return m?.urls?.length || 0;
+    } catch { return 0; }
+  }
   const cache = await offlineCache();
   if (!cache) return 0;
   const rec = await cache.match(OFFLINE_PREFIX + bookId);
@@ -1631,6 +1646,16 @@ async function deviceCacheCount(bookId) {
   return m.urls.filter(u => have.has(u)).length;
 }
 async function clearDeviceBookCache(bookId) {
+  if (inAppShell) {
+    // App 套壳：章节缓存由原生代理管理，网页侧只能清掉清单记录；
+    // 实际磁盘缓存随下次「清除本机离线缓存」或重装由原生处理。
+    try {
+      const s = localStorage.getItem(OFFLINE_PREFIX + bookId);
+      const m = s ? JSON.parse(s) : null;
+      localStorage.removeItem(OFFLINE_PREFIX + bookId);
+      return m?.urls?.length || 0;
+    } catch { return 0; }
+  }
   const cache = await offlineCache();
   if (!cache) return 0;
   const rec = await cache.match(OFFLINE_PREFIX + bookId);
@@ -1642,6 +1667,17 @@ async function clearDeviceBookCache(bookId) {
 }
 // 只清正文/书架/封面这类数据缓存，App Shell 保留，否则清完就彻底离线打不开
 async function clearAllDeviceCache() {
+  if (inAppShell) {
+    // App 套壳：清单在 localStorage，逐本清掉；章节正文由原生代理按自身策略管理。
+    let n = 0;
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(OFFLINE_PREFIX)) { localStorage.removeItem(k); n++; }
+      }
+    } catch {}
+    return n;
+  }
   const cache = await offlineCache();
   if (!cache) return 0;
   let n = 0;
@@ -1653,9 +1689,30 @@ async function clearAllDeviceCache() {
   return n;
 }
 
+// 本机离线缓存计数（App 套壳按 localStorage 清单，PWA 按 Cache Storage），供设置页展示
+async function deviceCacheTotal() {
+  if (inAppShell) {
+    let n = 0;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(OFFLINE_PREFIX)) continue;
+        const m = JSON.parse(localStorage.getItem(k) || 'null');
+        n += m?.urls?.length || 0;
+      }
+    } catch {}
+    return n;
+  }
+  const cache = await offlineCache();
+  if (!cache) return 0;
+  return (await cache.keys()).filter(r => /^\/api\/(books|chapters|cover)(\/|$)/.test(offlineCachePath(r.url))).length;
+}
+
 // 把章节 JSON 逐章喂给 Service Worker 的 Cache Storage；低并发，避免占满手机内存
 async function warmDeviceCache(bookId) {
-  if (!('caches' in window) || !navigator.serviceWorker?.controller) return 0;
+  // App 套壳：原生本地代理会在 fetch 成功时自动把章节落盘缓存，不依赖 Service Worker；
+  // PWA：章节靠 Service Worker 缓存，需要 controller 已接管。
+  if (!inAppShell && !('caches' in window && navigator.serviceWorker?.controller)) return 0;
   const list = await api(`/api/books/${bookId}/chapters`);
   const urls = list.map(c => `/api/chapters/${c.id}`);
   let ok = 0;
@@ -2779,10 +2836,7 @@ function viewSettings() {
   const storageInfo = document.getElementById('storage-info');
   const refreshStorage = async () => {
     let n = 0;
-    try {
-      const cache = await offlineCache();
-      if (cache) n = (await cache.keys()).filter(r => /^\/api\/(books|chapters|cover)(\/|$)/.test(offlineCachePath(r.url))).length;
-    } catch {}
+    try { n = await deviceCacheTotal(); } catch {}
     let est = null;
     try { est = await navigator.storage?.estimate?.(); } catch {}
     storageInfo.textContent = `本机已缓存 ${n} 个数据请求${est?.usage ? ` · 浏览器站点占用约 ${formatBytes(est.usage)}` : ''}`;

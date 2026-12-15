@@ -665,8 +665,10 @@ a { color: inherit; text-decoration: none; }
 }
 
 @media (max-width: 800px) {
-  /* iOS/WKWebView 聚焦 <16px 输入框会自动放大整页；只在手机聚焦时提到 16px，静态字号/布局零改动 */
-  input:focus, textarea:focus, select:focus { font-size: 16px; }
+  /* iOS/WKWebView 聚焦 <16px 输入框会自动放大整页。
+     旧规则 input:focus 优先级低于 .shelf-search .input / .search-bar .input 等特化样式，从未生效。
+     手机端所有输入控件静态统一 16px !important：聚焦前后都是 16px，彻底不触发放大。 */
+  input, textarea, select { font-size: 16px !important; }
 
   /* 侧栏改为抽屉，桌面布局不受影响 */
   .mobile-bar {
