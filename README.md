@@ -1,0 +1,41 @@
+# 墨阅 InkReader iOS
+
+墨阅的 iPhone 客户端。这是一个 WKWebView 壳，配上本地打包的前端资源，连接你自己搭建的墨阅服务器后即可阅读。服务器地址在 App 首次启动时填写，只存在手机本地，源码里没有任何写死的地址或账号。
+
+客户端本身不存书，书架、正文和进度都来自服务端。服务端项目见 [InkReader](https://github.com/Waymon11/InkReader)。
+
+## 功能
+
+- 连接自建墨阅服务器，浏览书架、搜索和阅读。
+- 本地 HTTP 代理转发前端请求，支持服务端的流式接口（搜索、整书缓存）。
+- 内置前端资源随 App 打包，同时支持从服务端热更新；更新失败时回退到内置版本。
+- 阅读页默认沉浸显示，点正文唤出工具栏；支持离线缓存与字体、主题设置。
+
+## 构建
+
+项目用 XcodeGen 管理工程，仓库里不含 `.xcodeproj`。本机构建先安装 XcodeGen，然后：
+
+```bash
+xcodegen generate
+open InkReader.xcodeproj
+```
+
+用 Xcode 选择 iOS 目标编译即可。签名配置按需自行设置。
+
+仓库里的 GitHub Actions 工作流会在每次 push 到 `main` 时自动构建一个未签名的 IPA，作为 Artifact 上传，可从 Actions 运行页面下载。未签名 IPA 需要通过 SideStore / AltStore 等自签方式安装到手机，具体步骤见 [安装指南](安装指南.md)。
+
+## 目录
+
+```
+InkReader/            应用源码（Swift）
+  Services/           网络代理、热更新、配置
+  Views/              界面
+  WebAssets/          内置前端资源
+  Assets.xcassets/    图标
+ios-update/           前端热更新清单
+project.yml           XcodeGen 配置
+```
+
+## 许可
+
+MIT。详见 [LICENSE](LICENSE)。
