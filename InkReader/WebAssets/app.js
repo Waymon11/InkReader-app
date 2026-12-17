@@ -257,6 +257,7 @@ function shell(content, active = 'shelf') {
   app.innerHTML = `<div class="mobile-bar ${isReader ? 'is-reader' : ''}">
       <button class="mb-menu" id="mb-menu" aria-label="菜单">☰</button>
       <span class="mb-brand"><img src="/icon-180.png?v=3" alt="">墨阅</span>
+      ${appMenuAvailable ? `<button class="mb-more" id="mb-more" aria-label="更多" title="更多"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4.6" cy="10" r="1.45"/><circle cx="10" cy="10" r="1.45"/><circle cx="15.4" cy="10" r="1.45"/></svg></button>` : ''}
     </div>
     <div class="nav-mask" id="nav-mask"></div>
     ${isReader ? '<div class="edge-hot" id="edge-hot" title="悬停展开侧栏"></div>' : ''}
@@ -328,6 +329,9 @@ function shell(content, active = 'shelf') {
     mask.onclick = closeNav;
     sidebarEl.querySelectorAll('[data-nav],[data-kind],[data-serial],[data-status]').forEach(b => b.addEventListener('click', closeNav));
   }
+  // 顶栏「更多」：只在新版 App 套壳里出现（有 moyueMenu 通道），点击交给原生弹出操作菜单
+  const mbMore = document.getElementById('mb-more');
+  if (mbMore) mbMore.onclick = () => { try { window.webkit.messageHandlers.moyueMenu.postMessage('open'); } catch (e) {} };
 }
 
 function applyFilter(kind, status, serial) {
@@ -1605,6 +1609,8 @@ const OFFLINE_PREFIX = '/__ink_offline/book-';
 // App 套壳（WKWebView）注入了 moyueTheme 消息通道；PWA 浏览器没有。
 // 用它区分运行环境：App 内章节正文由原生本地代理落盘缓存，不走 Service Worker。
 const inAppShell = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.moyueTheme);
+// 新版套壳另有 moyueMenu 通道：顶栏右上角显示「更多」，由原生弹出刷新/服务器地址菜单。
+const appMenuAvailable = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.moyueMenu);
 async function offlineCache() {
   if (!('caches' in window)) return null;
   const keys = await caches.keys();

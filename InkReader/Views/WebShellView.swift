@@ -7,43 +7,35 @@ import WebKit
 struct WebShellView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var showSettings = false
+    @State private var showMenu = false
     @State private var reloadToken = 0
     // 默认日间底色，加载后由网页实际底色覆盖
     @State private var pageBg = Color(red: 245/255, green: 242/255, blue: 234/255)
     @State private var pageIsDark = false
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             // 状态栏区域底色：跟随网页，消除白条
             pageBg.ignoresSafeArea()
-            WebViewContainer(reloadToken: $reloadToken, pageBg: $pageBg, pageIsDark: $pageIsDark)
+            WebViewContainer(reloadToken: $reloadToken, pageBg: $pageBg, pageIsDark: $pageIsDark, showMenu: $showMenu)
                 .ignoresSafeArea(edges: .bottom)
-
-            Menu {
-                Button {
-                    // 刷新 = 清掉沙盒后立刻重拉热更新，等新资源落地再重载。
-                    // 旧实现清完直接 load()，本地代理会回落内置旧前端，导致工具栏又显示；必须重载回来。
-                    let token = $reloadToken
-                    WebAssetUpdater.shared.refresh(base: LocalProxyServer.shared.baseURLString) {
-                        token.wrappedValue += 1
-                    }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                Button {
-                    showSettings = true
-                } label: {
-                    Label("服务器地址", systemImage: "gearshape")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .opacity(0.45)
-                    .padding(10)
-            }
         }
         .preferredColorScheme(pageIsDark ? .dark : .light)
+        .confirmationDialog("更多", isPresented: $showMenu, titleVisibility: .hidden) {
+            Button("刷新") {
+                // 刷新 = 清掉沙盒后立刻重拉热更新，等新资源落地再重载。
+                // 旧实现清完直接 load()，本地代理会回落内置旧前端，导致工具栏又显示；必须重载回来。
+                let token = $reloadToken
+                WebAssetUpdater.shared.refresh(base: LocalProxyServer.shared.baseURLString) {
+                    token.wrappedValue += 1
+                }
+            }
+            Button("服务器地址") {
+                // 等操作表收起后再弹设置页，避免两个模态切换打架
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showSettings = true }
+            }
+            Button("取消", role: .cancel) {}
+        }
         .sheet(isPresented: $showSettings) {
             SetupView(onSaved: {
                 reloadToken += 1
@@ -77,11 +69,22 @@ private final class ThemeBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// 接收网页顶栏「更多」按钮的点击，交给 SwiftUI 弹出原生操作菜单
+private final class MenuBridge: NSObject, WKScriptMessageHandler {
+    var onOpen: (() -> Void)?
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        DispatchQueue.main.async { self.onOpen?() }
+    }
+}
+
 /// UIViewRepresentable 包装 WKWebView
 private struct WebViewContainer: UIViewRepresentable {
     @Binding var reloadToken: Int
     @Binding var pageBg: Color
     @Binding var pageIsDark: Bool
+    @Binding var showMenu: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -103,6 +106,12 @@ private struct WebViewContainer: UIViewRepresentable {
         }
         context.coordinator.bridge = bridge
         config.userContentController.add(bridge, name: "moyueTheme")
+
+        // 顶栏「更多」按钮通道：网页发消息，原生弹菜单（刷新 / 服务器地址）
+        let menuBridge = MenuBridge()
+        menuBridge.onOpen = { self.showMenu = true }
+        context.coordinator.menuBridge = menuBridge
+        config.userContentController.add(menuBridge, name: "moyueMenu")
         let hook = """
         (function(){
           function notify(){ try{ window.webkit.messageHandlers.moyueTheme.postMessage('x'); }catch(e){} }
@@ -138,6 +147,7 @@ private struct WebViewContainer: UIViewRepresentable {
     final class Coordinator {
         weak var webView: WKWebView?
         var bridge: ThemeBridge?
+        var menuBridge: MenuBridge?
         var lastReloadToken: Int = 0
         private var pendingLoad = false
 
