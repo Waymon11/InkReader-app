@@ -3,7 +3,7 @@ import Foundation
 /// WebAssets 热更新器
 /// - 从服务器 `/ios/inventory.json` 读取资源清单，有新版本则下载到沙盒 WebAssets 目录
 /// - 本地代理优先提供沙盒资源，没有则回落 App 内置 Bundle，全程失败静默、永不白屏
-/// - 内置资源基线版本与打包时的 inventory 版本一致（当前 12 / PWA v94）
+/// - 内置资源基线版本与打包时的 inventory 版本一致（当前 13 / PWA v95）
 final class WebAssetUpdater {
     static let shared = WebAssetUpdater()
 
@@ -11,7 +11,7 @@ final class WebAssetUpdater {
     let dir: URL
     // 内置 WebAssets 版本令牌与打包时的 inventory 版本一致；
     // 换新 IPA 后旧沙盒中不高于内置的资源会被清掉，内置新版直接生效。
-    private let bundledVersion = 12
+    private let bundledVersion = 13
     private var checking = false
     // 刷新按钮需要等热更新落地后再重载；多个请求排队，避免检查中直接回落旧内置资源。
     private var completions: [() -> Void] = []
